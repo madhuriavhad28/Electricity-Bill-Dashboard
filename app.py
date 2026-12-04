@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import sqlite3
 import pandas as pd
 import plotly.express as px
@@ -166,15 +167,61 @@ def style_chart(fig, height: int = 340, show_legend: bool = False):
     return fig
 
 
-@st.cache_data
-def load_data() -> pd.DataFrame:
+def get_supabase_credentials() -> tuple[str | None, str | None]:
+    """Read Supabase URL and key from Streamlit secrets or environment/.env."""
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(BASE_DIR / ".env")
+    except ImportError:
+        pass
+
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_KEY")
+    try:
+        url = st.secrets.get("SUPABASE_URL", url)
+        key = st.secrets.get("SUPABASE_KEY", key)
+    except Exception:
+        pass
+    return url, key
+
+
+@st.cache_data(ttl=60)
+def load_data() -> tuple[pd.DataFrame, str]:
+    """Load bills from Supabase when available, falling back to local SQLite."""
+    url, key = get_supabase_credentials()
+    if url and key:
+        try:
+            from supabase import create_client
+            client = create_client(url, key)
+            rows: list[dict] = []
+            batch_size = 1000
+            start = 0
+            while True:
+                res = (
+                    client.table("electricity_bills")
+                    .select("*")
+                    .range(start, start + batch_size - 1)
+                    .execute()
+                )
+                batch = res.data or []
+                rows.extend(batch)
+                if len(batch) < batch_size:
+                    break
+                start += batch_size
+            if rows:
+                return pd.DataFrame(rows), "Supabase (PostgreSQL)"
+        except Exception:
+            pass
+
     with sqlite3.connect(DB_FILE) as conn:
-        return pd.read_sql_query("SELECT * FROM electricity_bills", conn)
+        df = pd.read_sql_query("SELECT * FROM electricity_bills", conn)
+    source = "Local SQLite (Supabase fallback)" if url and key else "Local SQLite"
+    return df, source
 
 
 inject_custom_css()
 
-df = load_data()
+df, data_source = load_data()
 if df.empty:
     st.error("No records found. Run data_cleaning.py first.")
     st.stop()
@@ -205,6 +252,7 @@ st.sidebar.info(
     f"Showing **{len(filtered):,}** of **{len(df):,}** cleaned bills "
     f"across **{filtered['consumer_no'].nunique()}** consumers."
 )
+st.sidebar.caption(f"Data source: **{data_source}**")
 
 st.markdown(
     """

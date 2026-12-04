@@ -1,4 +1,5 @@
 from pathlib import Path
+import os
 import pandas as pd
 import sqlite3
 
@@ -83,9 +84,10 @@ def clean_data(df: pd.DataFrame) -> pd.DataFrame:
     df.loc[paid & (df["paid_date"] > df["due_date"]), "payment_status"] = "Paid Late"
 
     # FIX: calculate days_late for late-payment analysis. Early/on-time payments
-    # are set to zero days late; missing dates remain missing.
+    # are set to zero days late; missing dates remain missing (nullable Int64).
     df["days_late"] = (df["paid_date"] - df["due_date"]).dt.days
     df.loc[df["days_late"] < 0, "days_late"] = 0
+    df["days_late"] = df["days_late"].astype("Int64")
 
     # FIX: save all parsed dates in YYYY-MM-DD format so SQLite stores a
     # consistent, easy-to-query date representation.
@@ -93,6 +95,53 @@ def clean_data(df: pd.DataFrame) -> pd.DataFrame:
         df[col] = df[col].dt.strftime("%Y-%m-%d")
 
     return df.sort_values(["bill_month", "consumer_no"]).reset_index(drop=True)
+
+
+def to_supabase_records(clean: pd.DataFrame) -> list[dict]:
+    """Convert cleaned DataFrame rows to JSON-serializable dicts for Supabase."""
+    records = []
+    for row in clean.to_dict(orient="records"):
+        records.append({
+            "consumer_no": str(row["consumer_no"]),
+            "consumer_type": str(row["consumer_type"]),
+            "area": str(row["area"]),
+            "bill_month": str(row["bill_month"]),
+            "units_kwh": None if pd.isna(row["units_kwh"]) else float(row["units_kwh"]),
+            "amount_inr": float(row["amount_inr"]),
+            "bill_date": None if pd.isna(row["bill_date"]) else str(row["bill_date"]),
+            "due_date": None if pd.isna(row["due_date"]) else str(row["due_date"]),
+            "paid_date": None if pd.isna(row["paid_date"]) else str(row["paid_date"]),
+            "payment_status": str(row["payment_status"]),
+            "days_late": None if pd.isna(row["days_late"]) else int(row["days_late"]),
+        })
+    return records
+
+
+def sync_to_supabase(clean: pd.DataFrame) -> None:
+    """Upsert cleaned bills into Supabase when credentials are configured."""
+    try:
+        from dotenv import load_dotenv
+        load_dotenv(BASE_DIR / ".env")
+    except ImportError:
+        pass
+
+    url = os.getenv("SUPABASE_URL")
+    key = os.getenv("SUPABASE_SERVICE_ROLE_KEY") or os.getenv("SUPABASE_KEY")
+    if not url or not key:
+        print("Supabase sync skipped (SUPABASE_URL / key not configured).")
+        return
+
+    try:
+        from supabase import create_client
+        client = create_client(url, key)
+        records = to_supabase_records(clean)
+        client.table("electricity_bills").upsert(
+            records, on_conflict="consumer_no,bill_month"
+        ).execute()
+        print(f"Supabase table synced: {len(records)} rows upserted to electricity_bills")
+    except Exception as exc:
+        print(f"Supabase sync skipped/failed: {exc}")
+        print("Hint: Run supabase_setup.sql in Supabase SQL Editor and check write permissions.")
 
 
 def main():
@@ -113,6 +162,7 @@ def main():
     print(f"Late-paid bills: {clean['payment_status'].eq('Paid Late').sum()}")
     print(f"Cleaned CSV: {OUTPUT_CSV.name}")
     print(f"SQLite database: {DB_FILE.name}")
+    sync_to_supabase(clean)
 
 
 if __name__ == "__main__":
