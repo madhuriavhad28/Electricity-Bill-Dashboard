@@ -86,13 +86,4 @@ Open `sql_queries.sql` in DB Browser for SQLite or execute the statements in SQL
 - Filters for billing month, area and consumer type.
 - Filtered-record table and CSV download.
 
-## GitHub submission
 
-Create a new GitHub repository named `Electricity-Bill-Dashboard`, then upload the files in this folder. Do not upload a virtual environment (`.venv`) or Python cache folders. Copy the repository URL and submit it with the README and dashboard screenshot as requested by the interviewer.
-
-## Important interpretation notes
-
-- The amount column is treated as INR.
-- `SUM(units_kwh)` ignores NULL values; unit totals therefore reflect valid readings only.
-- A missing `paid_date` is treated as unpaid for this assignment. Confirm this assumption if the interviewer provides a separate payment-status rule.
-- This is a five-month sample dataset; findings describe only the supplied data and should not be generalized to all electricity consumers.
